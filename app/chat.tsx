@@ -75,6 +75,8 @@ export default function ChatScreen() {
 
   const [otherUserOnline, setOtherUserOnline] =
     useState(false);
+const [lastSeen, setLastSeen] =
+  useState<string | null>(null);
 
   const conversationIdRef =
     useRef<string | null>(null);
@@ -414,7 +416,22 @@ export default function ChatScreen() {
         // -------------------------------------------------
         // ONLINE USERS
         // -------------------------------------------------
+const userResponse = await fetch(
+  `${SERVER_URL}/users/${encodeURIComponent(otherId)}`
+);
 
+if (userResponse.ok) {
+  const userData = await userResponse.json();
+
+  const serverUser =
+    userData.user || userData;
+
+  if (mounted) {
+    setLastSeen(
+      serverUser.lastSeen ?? null
+    );
+  }
+}
         newSocket.on(
           'presence_state',
           ({
@@ -448,32 +465,97 @@ export default function ChatScreen() {
         // -------------------------------------------------
 
         newSocket.on(
-          'presence_update',
-          ({
-            userId,
-            isOnline,
-          }) => {
-            if (
-              String(userId) !==
-              otherId
-            ) {
-              return;
-            }
+  'presence_update',
+  async ({
+    userId,
+    isOnline,
+  }) => {
+    if (
+      String(userId) !==
+      otherId
+    ) {
+      return;
+    }
 
-            console.log(
-              '🟢 Presence update:',
-              userId,
-              isOnline
-            );
+    console.log(
+      '🟢 Presence update:',
+      userId,
+      isOnline
+    );
 
-            if (mounted) {
-              setOtherUserOnline(
-                Boolean(isOnline)
-              );
-            }
-          }
+    if (mounted) {
+      setOtherUserOnline(
+        Boolean(isOnline)
+      );
+    }
+
+    // User just went offline.
+    // The server updates last_seen during disconnect,
+    // so wait briefly and retry the profile request.
+    if (!isOnline) {
+      try {
+        await new Promise(resolve =>
+          setTimeout(resolve, 500)
         );
 
+        let latestLastSeen: string | null = null;
+
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const response =
+            await fetch(
+              `${SERVER_URL}/users/${encodeURIComponent(
+                otherId
+              )}?t=${Date.now()}`
+            );
+
+          if (response.ok) {
+            const data =
+              await response.json();
+
+            const serverUser =
+              data.user || data;
+
+            console.log(
+              `🕘 Last seen attempt ${attempt + 1}:`,
+              serverUser.lastSeen
+            );
+
+            if (serverUser.lastSeen) {
+              latestLastSeen =
+                serverUser.lastSeen;
+              break;
+            }
+          } else {
+            console.log(
+              '❌ Failed to refresh last seen:',
+              response.status
+            );
+          }
+
+          await new Promise(resolve =>
+            setTimeout(resolve, 500)
+          );
+        }
+
+        if (mounted) {
+          setLastSeen(
+            latestLastSeen
+          );
+        }
+
+        console.log(
+          '✅ FINAL LAST SEEN:',
+          latestLastSeen
+        );
+      } catch (error) {
+        console.error(
+          '❌ Last seen refresh error:',
+          error
+        );
+      }
+    }
+  }
+);
         // -------------------------------------------------
         // RECEIVE MESSAGE
         // -------------------------------------------------
@@ -681,6 +763,65 @@ export default function ChatScreen() {
       }
     };
   }, [chatName]);
+
+  const formatLastSeen = (value: string | null) => {
+  if (!value) {
+    return 'last seen recently';
+  }
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return 'last seen recently';
+  }
+
+  const now = new Date();
+
+  const sameDay =
+    date.toDateString() === now.toDateString();
+
+  if (sameDay) {
+    return `last seen today at ${date.toLocaleTimeString(
+      [],
+      {
+        hour: 'numeric',
+        minute: '2-digit',
+      }
+    )}`;
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(
+    now.getDate() - 1
+  );
+
+  if (
+    date.toDateString() ===
+    yesterday.toDateString()
+  ) {
+    return `last seen yesterday at ${date.toLocaleTimeString(
+      [],
+      {
+        hour: 'numeric',
+        minute: '2-digit',
+      }
+    )}`;
+  }
+
+  return `last seen ${date.toLocaleDateString(
+    [],
+    {
+      day: 'numeric',
+      month: 'short',
+    }
+  )} at ${date.toLocaleTimeString(
+    [],
+    {
+      hour: 'numeric',
+      minute: '2-digit',
+    }
+  )}`;
+};
 
   // =====================================================
   // SEND MESSAGE
@@ -896,17 +1037,17 @@ export default function ChatScreen() {
               {chatName}
             </Text>
 
-            <Text
-              style={[
-                styles.onlineText,
-                !otherUserOnline &&
-                  styles.offlineText,
-              ]}
-            >
-              {otherUserOnline
-                ? '● online'
-                : '○ offline'}
-            </Text>
+           <Text
+  style={[
+    styles.onlineText,
+    !otherUserOnline &&
+      styles.offlineText,
+  ]}
+>
+  {otherUserOnline
+    ? '● online'
+    : `○ ${formatLastSeen(lastSeen)}`}
+</Text>
           </View>
         </View>
 
