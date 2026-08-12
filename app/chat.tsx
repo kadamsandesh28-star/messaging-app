@@ -1,0 +1,1187 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
+import {
+  FlatList,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  SafeAreaView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { io, Socket } from 'socket.io-client';
+
+type User = {
+  id: string;
+  name: string;
+  username: string;
+  profilePicture?: string | null;
+};
+
+type MessageStatus =
+  | 'sent'
+  | 'delivered'
+  | 'read';
+
+type Message = {
+  id: string;
+  text: string;
+  mine: boolean;
+  senderId: string;
+  status: MessageStatus;
+  createdAt?: string;
+};
+
+const SERVER_URL =
+  'https://messaging-server-147q.onrender.com';
+
+export default function ChatScreen() {
+  const { name } = useLocalSearchParams<{
+    name?: string;
+  }>();
+
+  const chatName =
+    name || 'Unknown';
+
+  const [message, setMessage] =
+    useState('');
+
+  const [messages, setMessages] =
+    useState<Message[]>([]);
+
+  const [socket, setSocket] =
+    useState<Socket | null>(null);
+
+  const [conversationId, setConversationId] =
+    useState<string | null>(null);
+
+  const [currentUserId, setCurrentUserId] =
+    useState<string | null>(null);
+
+  const [otherUserId, setOtherUserId] =
+    useState<string | null>(null);
+
+  const [otherUserProfilePicture, setOtherUserProfilePicture] =
+    useState<string | null>(null);
+
+  const [otherUserOnline, setOtherUserOnline] =
+    useState(false);
+
+  const conversationIdRef =
+    useRef<string | null>(null);
+
+  const currentUserIdRef =
+    useRef<string | null>(null);
+
+  const otherUserIdRef =
+    useRef<string | null>(null);
+
+  // =====================================================
+  // SET UP CHAT
+  // =====================================================
+
+  useEffect(() => {
+    let mounted = true;
+    let newSocket: Socket | null = null;
+
+    const setupChat = async () => {
+      try {
+        console.log(
+          '🚀 Setting up chat with:',
+          chatName
+        );
+
+        // -------------------------------------------------
+        // CURRENT USER
+        // -------------------------------------------------
+
+        const storedUser =
+          (await AsyncStorage.getItem(
+            'currentUser'
+          )) ||
+          (await AsyncStorage.getItem(
+            'user'
+          ));
+
+        if (!storedUser) {
+          console.log(
+            '❌ No logged-in user found'
+          );
+
+          router.replace('/login');
+          return;
+        }
+
+        const currentUser: User =
+          JSON.parse(storedUser);
+
+        const myUserId =
+          String(currentUser.id);
+
+        currentUserIdRef.current =
+          myUserId;
+
+        if (mounted) {
+          setCurrentUserId(
+            myUserId
+          );
+        }
+
+        console.log(
+          '👤 Current user:',
+          currentUser
+        );
+
+        // -------------------------------------------------
+        // LOAD USERS
+        // -------------------------------------------------
+
+        console.log(
+          '👥 Loading users...'
+        );
+
+        const usersResponse =
+          await fetch(
+            `${SERVER_URL}/users`
+          );
+
+        if (!usersResponse.ok) {
+          throw new Error(
+            `Users request failed: ${usersResponse.status}`
+          );
+        }
+
+        const usersData =
+          await usersResponse.json();
+
+        const users: User[] =
+          usersData.users || [];
+
+        console.log(
+          '👥 Users loaded:',
+          users
+        );
+
+        // -------------------------------------------------
+        // FIND OTHER USER
+        // -------------------------------------------------
+
+        const otherUser =
+          users.find(
+            (user) =>
+              user.name
+                .toLowerCase() ===
+              chatName
+                .toLowerCase()
+          );
+
+        if (!otherUser) {
+          console.log(
+            '❌ Could not find user:',
+            chatName
+          );
+
+          return;
+        }
+
+        const otherId =
+          String(otherUser.id);
+
+        otherUserIdRef.current =
+          otherId;
+
+        if (mounted) {
+          setOtherUserId(
+            otherId
+          );
+
+          setOtherUserProfilePicture(
+            otherUser.profilePicture || null
+          );
+        }
+
+        console.log(
+          '👤 Other user:',
+          otherUser
+        );
+
+        // -------------------------------------------------
+        // CREATE / FIND CONVERSATION
+        // -------------------------------------------------
+
+        console.log(
+          '💬 Creating/finding conversation...'
+        );
+
+        const conversationResponse =
+          await fetch(
+            `${SERVER_URL}/conversations`,
+            {
+              method: 'POST',
+
+              headers: {
+                'Content-Type':
+                  'application/json',
+              },
+
+              body: JSON.stringify({
+                user1Id:
+                  myUserId,
+
+                user2Id:
+                  otherId,
+              }),
+            }
+          );
+
+        if (
+          !conversationResponse.ok
+        ) {
+          const errorText =
+            await conversationResponse.text();
+
+          throw new Error(
+            `Conversation request failed: ${conversationResponse.status} ${errorText}`
+          );
+        }
+
+        const conversationData =
+          await conversationResponse.json();
+
+        const realConversationId =
+          String(
+            conversationData.conversationId
+          );
+
+        conversationIdRef.current =
+          realConversationId;
+
+        if (mounted) {
+          setConversationId(
+            realConversationId
+          );
+        }
+
+        console.log(
+          '✅ Real conversation:',
+          realConversationId
+        );
+
+        // -------------------------------------------------
+        // LOAD MESSAGE HISTORY
+        // -------------------------------------------------
+
+        const historyResponse =
+          await fetch(
+            `${SERVER_URL}/conversations/${encodeURIComponent(
+              realConversationId
+            )}/messages`
+          );
+
+        if (!historyResponse.ok) {
+          throw new Error(
+            `Message history failed: ${historyResponse.status}`
+          );
+        }
+
+        const historyData =
+          await historyResponse.json();
+
+        const history =
+          historyData.messages ||
+          historyData ||
+          [];
+
+        console.log(
+          '📚 Message history:',
+          historyData
+        );
+
+        const formattedMessages:
+          Message[] =
+          history.map(
+            (item: any) => {
+              const senderId =
+                String(
+                  item.senderId ??
+                    item.sender_id ??
+                    ''
+                );
+
+              return {
+                id: String(
+                  item.id
+                ),
+
+                text:
+                  item.text,
+
+                senderId,
+
+                mine:
+                  senderId ===
+                  myUserId,
+
+                // Historical messages are
+                // treated as read.
+                status: 'read',
+
+                createdAt:
+                  item.createdAt ??
+                  item.created_at,
+              };
+            }
+          );
+
+        if (mounted) {
+          setMessages(
+            formattedMessages
+          );
+        }
+
+        // -------------------------------------------------
+        // CONNECT SOCKET.IO
+        // -------------------------------------------------
+
+        console.log(
+          '🔌 Connecting to server...'
+        );
+
+        newSocket = io(
+          SERVER_URL,
+          {
+            transports: [
+              'websocket',
+            ],
+
+            reconnection: true,
+          }
+        );
+
+        if (mounted) {
+          setSocket(
+            newSocket
+          );
+        }
+
+        // -------------------------------------------------
+        // CONNECT
+        // -------------------------------------------------
+
+        newSocket.on(
+          'connect',
+          () => {
+            console.log(
+              '✅ Connected:',
+              newSocket?.id
+            );
+
+            // Tell server who this socket
+            // belongs to.
+            newSocket?.emit(
+              'identify_user',
+              myUserId
+            );
+
+            // Join conversation.
+            console.log(
+              '🏠 Joining conversation:',
+              realConversationId
+            );
+
+            newSocket?.emit(
+              'join_conversation',
+              realConversationId
+            );
+
+            // Mark conversation as read.
+            newSocket?.emit(
+              'mark_conversation_read',
+              realConversationId
+            );
+          }
+        );
+
+        // -------------------------------------------------
+        // ONLINE USERS
+        // -------------------------------------------------
+
+        newSocket.on(
+          'presence_state',
+          ({
+            onlineUserIds,
+          }) => {
+            const isOnline =
+              Array.isArray(
+                onlineUserIds
+              ) &&
+              onlineUserIds.some(
+                (id: string) =>
+                  String(id) ===
+                  otherId
+              );
+
+            console.log(
+              '🟢 Other user online:',
+              isOnline
+            );
+
+            if (mounted) {
+              setOtherUserOnline(
+                isOnline
+              );
+            }
+          }
+        );
+
+        // -------------------------------------------------
+        // PRESENCE UPDATE
+        // -------------------------------------------------
+
+        newSocket.on(
+          'presence_update',
+          ({
+            userId,
+            isOnline,
+          }) => {
+            if (
+              String(userId) !==
+              otherId
+            ) {
+              return;
+            }
+
+            console.log(
+              '🟢 Presence update:',
+              userId,
+              isOnline
+            );
+
+            if (mounted) {
+              setOtherUserOnline(
+                Boolean(isOnline)
+              );
+            }
+          }
+        );
+
+        // -------------------------------------------------
+        // RECEIVE MESSAGE
+        // -------------------------------------------------
+
+        newSocket.on(
+          'receive_message',
+          (serverMessage: any) => {
+            console.log(
+              '📩 Message received:',
+              serverMessage
+            );
+
+            const receivedConversationId =
+              String(
+                serverMessage.conversationId ??
+                  serverMessage.conversation_id
+              );
+
+            if (
+              receivedConversationId !==
+              realConversationId
+            ) {
+              return;
+            }
+
+            const receivedSenderId =
+              String(
+                serverMessage.senderId ??
+                  serverMessage.sender_id ??
+                  ''
+              );
+
+            const messageId =
+              String(
+                serverMessage.id
+              );
+
+            const isMine =
+              receivedSenderId ===
+              myUserId;
+
+            const newMessage:
+              Message = {
+                id: messageId,
+
+                text:
+                  serverMessage.text,
+
+                senderId:
+                  receivedSenderId,
+
+                mine: isMine,
+
+                status: isMine
+                  ? 'sent'
+                  : 'delivered',
+
+                createdAt:
+                  serverMessage.createdAt ??
+                  serverMessage.created_at,
+              };
+
+            setMessages(
+              (currentMessages) => {
+                const alreadyExists =
+                  currentMessages.some(
+                    (item) =>
+                      item.id ===
+                      messageId
+                  );
+
+                if (
+                  alreadyExists
+                ) {
+                  return currentMessages;
+                }
+
+                return [
+                  ...currentMessages,
+                  newMessage,
+                ];
+              }
+            );
+
+            // Someone else sent the message.
+            // Since this chat is currently open,
+            // tell server it was delivered/read.
+            if (!isMine) {
+              newSocket?.emit(
+                'message_delivered',
+                messageId
+              );
+
+              newSocket?.emit(
+                'message_read',
+                messageId
+              );
+            }
+          }
+        );
+
+        // -------------------------------------------------
+        // MESSAGE STATUS
+        // -------------------------------------------------
+
+        newSocket.on(
+          'message_status',
+          ({
+            messageId,
+            status,
+          }) => {
+            console.log(
+              '✓ STATUS UPDATE:',
+              messageId,
+              status
+            );
+
+            setMessages(
+              (currentMessages) =>
+                currentMessages.map(
+                  (item) =>
+                    item.id ===
+                    String(
+                      messageId
+                    )
+                      ? {
+                          ...item,
+                          status:
+                            status as MessageStatus,
+                        }
+                      : item
+                )
+            );
+          }
+        );
+
+        // -------------------------------------------------
+        // MESSAGE ERROR
+        // -------------------------------------------------
+
+        newSocket.on(
+          'message_error',
+          ({
+            error,
+          }) => {
+            console.error(
+              '❌ Message error:',
+              error
+            );
+          }
+        );
+
+        // -------------------------------------------------
+        // SOCKET ERROR
+        // -------------------------------------------------
+
+        newSocket.on(
+          'connect_error',
+          (error) => {
+            console.error(
+              '❌ Socket error:',
+              error.message
+            );
+          }
+        );
+
+        // -------------------------------------------------
+        // DISCONNECT
+        // -------------------------------------------------
+
+        newSocket.on(
+          'disconnect',
+          (reason) => {
+            console.log(
+              '🔌 Disconnected:',
+              reason
+            );
+
+            if (mounted) {
+              setOtherUserOnline(
+                false
+              );
+            }
+          }
+        );
+      } catch (error) {
+        console.error(
+          '❌ Chat setup error:',
+          error
+        );
+      }
+    };
+
+    setupChat();
+
+    return () => {
+      mounted = false;
+
+      if (newSocket) {
+        console.log(
+          '🔌 Disconnecting from server...'
+        );
+
+        newSocket.disconnect();
+      }
+    };
+  }, [chatName]);
+
+  // =====================================================
+  // SEND MESSAGE
+  // =====================================================
+
+  const sendMessage = () => {
+    console.log(
+      '🟢 BUTTON PRESSED FROM UI'
+    );
+
+    console.log(
+      '🚀 SEND BUTTON PRESSED'
+    );
+
+    const trimmedMessage =
+      message.trim();
+
+    if (!trimmedMessage) {
+      console.log(
+        '❌ Cannot send: empty message'
+      );
+
+      return;
+    }
+
+    if (!socket) {
+      console.log(
+        '❌ Cannot send: no socket'
+      );
+
+      return;
+    }
+
+    if (!socket.connected) {
+      console.log(
+        '❌ Cannot send: socket disconnected'
+      );
+
+      return;
+    }
+
+    if (
+      !conversationIdRef.current
+    ) {
+      console.log(
+        '❌ Cannot send: no conversation ID'
+      );
+
+      return;
+    }
+
+    if (
+      !currentUserIdRef.current
+    ) {
+      console.log(
+        '❌ Cannot send: no current user ID'
+      );
+
+      return;
+    }
+
+    const messageData = {
+      conversationId:
+        conversationIdRef.current,
+
+      senderId:
+        currentUserIdRef.current,
+
+      text:
+        trimmedMessage,
+    };
+
+    console.log(
+      '📨 Sending message:',
+      messageData
+    );
+
+    socket.emit(
+      'send_message',
+      messageData
+    );
+
+    setMessage('');
+  };
+
+  // =====================================================
+  // RENDER MESSAGE TICK
+  // =====================================================
+
+  const renderMessageStatus = (
+    item: Message
+  ) => {
+    if (!item.mine) {
+      return null;
+    }
+
+    if (
+      item.status === 'read'
+    ) {
+      return (
+        <Text
+          style={
+            styles.readStatus
+          }
+        >
+          ✓✓
+        </Text>
+      );
+    }
+
+    if (
+      item.status ===
+      'delivered'
+    ) {
+      return (
+        <Text
+          style={
+            styles.deliveredStatus
+          }
+        >
+          ✓✓
+        </Text>
+      );
+    }
+
+    return (
+      <Text
+        style={
+          styles.sentStatus
+        }
+      >
+        ✓
+      </Text>
+    );
+  };
+
+  // =====================================================
+  // UI
+  // =====================================================
+
+  return (
+    <SafeAreaView
+      style={styles.container}
+    >
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={
+          Platform.OS === 'ios'
+            ? 'padding'
+            : undefined
+        }
+      >
+
+        {/* HEADER */}
+
+        <View
+          style={styles.header}
+        >
+          <Pressable
+            onPress={() =>
+              router.back()
+            }
+            style={
+              styles.backButton
+            }
+          >
+            <Text
+              style={
+                styles.backText
+              }
+            >
+              ‹
+            </Text>
+          </Pressable>
+
+          {otherUserProfilePicture ? (
+            <Image
+              source={{
+                uri: otherUserProfilePicture,
+              }}
+              style={
+                styles.headerAvatarImage
+              }
+            />
+          ) : (
+            <View
+              style={
+                styles.headerAvatar
+              }
+            >
+              <Text
+                style={
+                  styles.avatarText
+                }
+              >
+                {chatName
+                  .charAt(0)
+                  .toUpperCase()}
+              </Text>
+            </View>
+          )}
+
+          <View
+            style={
+              styles.headerInfo
+            }
+          >
+            <Text
+              style={
+                styles.headerName
+              }
+            >
+              {chatName}
+            </Text>
+
+            <Text
+              style={[
+                styles.onlineText,
+                !otherUserOnline &&
+                  styles.offlineText,
+              ]}
+            >
+              {otherUserOnline
+                ? '● online'
+                : '○ offline'}
+            </Text>
+          </View>
+        </View>
+
+        {/* MESSAGES */}
+
+        <FlatList
+          data={messages}
+          keyExtractor={(item) =>
+            item.id
+          }
+          contentContainerStyle={
+            styles.messages
+          }
+          renderItem={({
+            item,
+          }) => (
+            <View
+              style={[
+                styles.messageBubble,
+                item.mine
+                  ? styles.myMessage
+                  : styles.theirMessage,
+              ]}
+            >
+              <View
+                style={
+                  styles.messageRow
+                }
+              >
+                <Text
+                  style={
+                    styles.messageText
+                  }
+                >
+                  {item.text}
+                </Text>
+
+                {item.mine && (
+                  <View
+                    style={
+                      styles.statusContainer
+                    }
+                  >
+                    {renderMessageStatus(
+                      item
+                    )}
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+        />
+
+        {/* MESSAGE INPUT */}
+
+        <View
+          style={styles.inputArea}
+        >
+          <TextInput
+            value={message}
+            onChangeText={
+              setMessage
+            }
+            placeholder="Type a message..."
+            placeholderTextColor="#8696A0"
+            style={styles.input}
+            multiline
+          />
+
+          <Pressable
+            onPress={sendMessage}
+            hitSlop={10}
+            style={
+              styles.sendButton
+            }
+          >
+            <Text
+              style={
+                styles.sendText
+              }
+            >
+              ➤
+            </Text>
+          </Pressable>
+        </View>
+
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+// =====================================================
+// STYLES
+// =====================================================
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor:
+      '#0B141A',
+  },
+
+  // ---------------------------------------------------
+  // HEADER
+  // ---------------------------------------------------
+
+  header: {
+    height: 70,
+    backgroundColor:
+      '#202C33',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+  },
+
+  backButton: {
+    width: 40,
+    alignItems: 'center',
+    justifyContent:
+      'center',
+  },
+
+  backText: {
+    color: '#FFFFFF',
+    fontSize: 38,
+    fontWeight: '300',
+  },
+
+  headerAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor:
+      '#128C7E',
+    alignItems: 'center',
+    justifyContent:
+      'center',
+  },
+
+  headerAvatarImage: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+  },
+
+  avatarText: {
+    color: '#FFFFFF',
+    fontSize: 19,
+    fontWeight: '700',
+  },
+
+  headerInfo: {
+    marginLeft: 12,
+  },
+
+  headerName: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '600',
+  },
+
+  onlineText: {
+    color: '#25D366',
+    fontSize: 12,
+    marginTop: 2,
+  },
+
+  offlineText: {
+    color: '#8696A0',
+  },
+
+  // ---------------------------------------------------
+  // MESSAGES
+  // ---------------------------------------------------
+
+  messages: {
+    padding: 16,
+    flexGrow: 1,
+    justifyContent:
+      'flex-end',
+  },
+
+  messageBubble: {
+    maxWidth: '78%',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+    marginVertical: 4,
+  },
+
+  myMessage: {
+    alignSelf: 'flex-end',
+    backgroundColor:
+      '#005C4B',
+  },
+
+  theirMessage: {
+    alignSelf: 'flex-start',
+    backgroundColor:
+      '#202C33',
+  },
+
+  messageRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+  },
+
+  messageText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    lineHeight: 21,
+    flexShrink: 1,
+  },
+
+  // ---------------------------------------------------
+  // MESSAGE STATUS
+  // ---------------------------------------------------
+
+  statusContainer: {
+    marginLeft: 7,
+    paddingBottom: 1,
+  },
+
+  sentStatus: {
+    color: '#8696A0',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+
+  deliveredStatus: {
+    color: '#D9E1E5',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+
+  readStatus: {
+    color: '#53BDEB',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+
+  // ---------------------------------------------------
+  // INPUT
+  // ---------------------------------------------------
+
+  inputArea: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    backgroundColor:
+      '#202C33',
+  },
+
+  input: {
+    flex: 1,
+    backgroundColor:
+      '#2A3942',
+    color: '#FFFFFF',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    fontSize: 15,
+    maxHeight: 100,
+  },
+
+  sendButton: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor:
+      '#25D366',
+    alignItems: 'center',
+    justifyContent:
+      'center',
+    marginLeft: 8,
+  },
+
+  sendText: {
+    color: '#FFFFFF',
+    fontSize: 24,
+  },
+});
