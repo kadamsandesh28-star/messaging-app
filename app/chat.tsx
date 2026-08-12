@@ -7,12 +7,15 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { io, Socket } from 'socket.io-client';
 
 type User = {
@@ -40,6 +43,8 @@ const SERVER_URL =
   'https://messaging-server-147q.onrender.com';
 
 export default function ChatScreen() {
+  const insets = useSafeAreaInsets();
+
   const { name } = useLocalSearchParams<{
     name?: string;
   }>();
@@ -825,7 +830,7 @@ export default function ChatScreen() {
         behavior={
           Platform.OS === 'ios'
             ? 'padding'
-            : undefined
+            : 'height'
         }
       >
 
@@ -958,7 +963,12 @@ export default function ChatScreen() {
         {/* MESSAGE INPUT */}
 
         <View
-          style={styles.inputArea}
+          style={[
+            styles.inputArea,
+            {
+              paddingBottom: insets.bottom + 8,
+            },
+          ]}
         >
           <TextInput
             value={message}
