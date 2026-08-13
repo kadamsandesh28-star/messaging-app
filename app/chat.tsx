@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -37,6 +38,9 @@ type Message = {
   senderId: string;
   status: MessageStatus;
   createdAt?: string;
+  attachmentData?: string | null;
+  attachmentType?: string | null;
+  attachmentName?: string | null;
 };
 
 const SERVER_URL =
@@ -54,6 +58,13 @@ export default function ChatScreen() {
 
   const [message, setMessage] =
     useState('');
+
+  const [selectedImage, setSelectedImage] =
+    useState<{
+      uri: string;
+      base64: string;
+      fileName?: string;
+    } | null>(null);
 
   const [messages, setMessages] =
     useState<Message[]>([]);
@@ -340,6 +351,21 @@ const [lastSeen, setLastSeen] =
                 createdAt:
                   item.createdAt ??
                   item.created_at,
+
+                attachmentData:
+                  item.attachmentData ??
+                  item.attachment_data ??
+                  null,
+
+                attachmentType:
+                  item.attachmentType ??
+                  item.attachment_type ??
+                  null,
+
+                attachmentName:
+                  item.attachmentName ??
+                  item.attachment_name ??
+                  null,
               };
             }
           );
@@ -616,6 +642,21 @@ if (userResponse.ok) {
                 createdAt:
                   serverMessage.createdAt ??
                   serverMessage.created_at,
+
+                attachmentData:
+                  serverMessage.attachmentData ??
+                  serverMessage.attachment_data ??
+                  null,
+
+                attachmentType:
+                  serverMessage.attachmentType ??
+                  serverMessage.attachment_type ??
+                  null,
+
+                attachmentName:
+                  serverMessage.attachmentName ??
+                  serverMessage.attachment_name ??
+                  null,
               };
 
             setMessages(
@@ -824,6 +865,52 @@ if (userResponse.ok) {
 };
 
   // =====================================================
+  // PICK IMAGE
+  // =====================================================
+
+  const pickImage = async () => {
+    try {
+      const permission =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+      if (!permission.granted) {
+        console.log('❌ Photo library permission denied');
+        return;
+      }
+
+      const result =
+        await ImagePicker.launchImageLibraryAsync({
+          mediaTypes:
+            ImagePicker.MediaTypeOptions.Images,
+          allowsEditing: true,
+          quality: 0.7,
+          base64: true,
+        });
+
+      if (result.canceled) {
+        return;
+      }
+
+      const asset = result.assets?.[0];
+
+      if (!asset?.uri || !asset.base64) {
+        console.log('❌ Image data unavailable');
+        return;
+      }
+
+      setSelectedImage({
+        uri: asset.uri,
+        base64: asset.base64,
+        fileName: asset.fileName || 'image.jpg',
+      });
+
+      console.log('🖼️ Image selected');
+    } catch (error) {
+      console.error('❌ Image picker error:', error);
+    }
+  };
+
+  // =====================================================
   // SEND MESSAGE
   // =====================================================
 
@@ -832,71 +919,54 @@ if (userResponse.ok) {
       '🟢 BUTTON PRESSED FROM UI'
     );
 
-    console.log(
-      '🚀 SEND BUTTON PRESSED'
-    );
-
     const trimmedMessage =
       message.trim();
 
-    if (!trimmedMessage) {
+    const hasImage =
+      Boolean(selectedImage?.base64);
+
+    if (!trimmedMessage && !hasImage) {
       console.log(
         '❌ Cannot send: empty message'
       );
-
       return;
     }
 
-    if (!socket) {
+    if (!socket || !socket.connected) {
       console.log(
-        '❌ Cannot send: no socket'
+        '❌ Cannot send: socket unavailable'
       );
-
       return;
     }
 
-    if (!socket.connected) {
+    if (!conversationIdRef.current ||
+        !currentUserIdRef.current) {
       console.log(
-        '❌ Cannot send: socket disconnected'
+        '❌ Cannot send: missing IDs'
       );
-
-      return;
-    }
-
-    if (
-      !conversationIdRef.current
-    ) {
-      console.log(
-        '❌ Cannot send: no conversation ID'
-      );
-
-      return;
-    }
-
-    if (
-      !currentUserIdRef.current
-    ) {
-      console.log(
-        '❌ Cannot send: no current user ID'
-      );
-
       return;
     }
 
     const messageData = {
       conversationId:
         conversationIdRef.current,
-
       senderId:
         currentUserIdRef.current,
-
-      text:
-        trimmedMessage,
+      text: trimmedMessage,
+      attachmentData: hasImage
+        ? `data:image/jpeg;base64,${selectedImage?.base64}`
+        : null,
+      attachmentType: hasImage
+        ? 'image'
+        : null,
+      attachmentName: hasImage
+        ? selectedImage?.fileName || 'image.jpg'
+        : null,
     };
 
     console.log(
-      '📨 Sending message:',
-      messageData
+      '📨 Sending message with attachment:',
+      Boolean(messageData.attachmentData)
     );
 
     socket.emit(
@@ -905,6 +975,7 @@ if (userResponse.ok) {
     );
 
     setMessage('');
+    setSelectedImage(null);
   };
 
   // =====================================================
@@ -1077,13 +1148,23 @@ if (userResponse.ok) {
                   styles.messageRow
                 }
               >
-                <Text
-                  style={
-                    styles.messageText
-                  }
-                >
-                  {item.text}
-                </Text>
+                {item.attachmentData ? (
+                  <Image
+                    source={{
+                      uri: item.attachmentData,
+                    }}
+                    style={styles.attachmentImage}
+                    resizeMode="cover"
+                  />
+                ) : null}
+
+                {item.text ? (
+                  <Text
+                    style={styles.messageText}
+                  >
+                    {item.text}
+                  </Text>
+                ) : null}
 
                 {item.mine && (
                   <View
@@ -1103,6 +1184,21 @@ if (userResponse.ok) {
 
         {/* MESSAGE INPUT */}
 
+        {selectedImage ? (
+          <View style={styles.attachmentPreview}>
+            <Image
+              source={{ uri: selectedImage.uri }}
+              style={styles.previewImage}
+            />
+            <Pressable
+              onPress={() => setSelectedImage(null)}
+              style={styles.removeAttachmentButton}
+            >
+              <Text style={styles.removeAttachmentText}>×</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         <View
           style={[
             styles.inputArea,
@@ -1111,6 +1207,14 @@ if (userResponse.ok) {
             },
           ]}
         >
+          <Pressable
+            onPress={pickImage}
+            hitSlop={10}
+            style={styles.attachButton}
+          >
+            <Text style={styles.attachText}>📎</Text>
+          </Pressable>
+
           <TextInput
             value={message}
             onChangeText={
@@ -1317,6 +1421,55 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 15,
     maxHeight: 100,
+  },
+
+  attachmentImage: {
+    width: 220,
+    height: 220,
+    borderRadius: 10,
+    marginBottom: 5,
+  },
+
+  attachmentPreview: {
+    height: 90,
+    backgroundColor: '#202C33',
+    padding: 8,
+    position: 'relative',
+  },
+
+  previewImage: {
+    width: 74,
+    height: 74,
+    borderRadius: 8,
+  },
+
+  removeAttachmentButton: {
+    position: 'absolute',
+    left: 72,
+    top: 2,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#111B21',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  removeAttachmentText: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    lineHeight: 22,
+  },
+
+  attachButton: {
+    width: 42,
+    height: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  attachText: {
+    fontSize: 23,
   },
 
   sendButton: {
